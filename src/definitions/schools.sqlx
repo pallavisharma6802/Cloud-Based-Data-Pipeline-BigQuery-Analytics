@@ -1,0 +1,11 @@
+config {
+  type: "operations",
+  name: "schools",
+  hasOutput: true,
+}
+
+LOAD DATA OVERWRITE `p8-f24.p8.schools`
+FROM FILES (
+  uris = ["gs://wi-schools-raw-p8-bsunkara3/wi-schools-raw.parquet"],
+  format = "parquet"
+)
