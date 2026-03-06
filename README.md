@@ -1,82 +1,60 @@
-# Real-Time Weather Streaming Pipeline
+# Cloud Data Pipeline & BigQuery Analytics
 
-A distributed streaming pipeline that moves simulated weather data from ingestion to HDFS storage with exactly-once semantics, atomic writes, and checkpoint-based crash recovery.
+ETL pipeline on Google Cloud Platform that combines Wisconsin school data with public geospatial boundaries to enable county-level analytics — built with Dataform, BigQuery GIS, and GCS.
 
 ## Tech Stack
 
 | Layer | Tools |
 |---|---|
-| Streaming | Apache Kafka (4 partitions, Protobuf serialization) |
-| Storage | Hadoop HDFS (Parquet via PyArrow) |
-| Database | MySQL + SQLAlchemy |
-| Infrastructure | Docker, Docker Compose |
-| Language | Python 3 |
+| Cloud | GCP — BigQuery, GCS, Dataform, Cloud VM |
+| ETL | Dataform (SQLX), BigQuery `LOAD DATA` |
+|  Geospatial | BigQuery GIS (`ST_GEOGPOINT`, `ST_WITHIN`, `ST_DISTANCE`) |
+| File I/O | PyArrow (Parquet → GCS) |
+| Language | Python, SQL |
 
 ## Pipeline
 ```
-Weather Generator → MySQL → Kafka Producer → Kafka (4 partitions) → Consumers → HDFS (Parquet)
+Parquet → GCS → Dataform → BigQuery Tables → Analytics
+                    ↓
+         Public geo_us_boundaries dataset
 ```
 
-- 10 simulated stations, partitioned by station ID for parallel processing
-- Each consumer owns one partition and writes independently
+Three materialized tables built in sequence:
 
-## Key Engineering Decisions
+- **`wi_counties`** — Wisconsin county boundaries from BigQuery public dataset (FIPS 55)
+- **`schools`** — Raw school data loaded from GCS into BigQuery
+- **`wi_county_schools`** — Geospatial join: assigns each school to a county via `ST_GEOGPOINT` + `ST_WITHIN`
 
-**Exactly-once semantics**
-- Producer: `acks=all`, `retries=10`
-- Consumer: checkpoints store Kafka offset + batch ID before acknowledging
+## What It Does
 
-**Atomic HDFS writes**
-- Files written to `.tmp` path first, then renamed on completion
-- Readers never see partial data
-
-**Crash recovery**
-- On restart, consumers read `partition-N.json` checkpoint and seek to last committed offset
-- Guarantees no data loss or duplication across restarts
-
-## Output
-
-Parquet files in HDFS under `/data/`:
-```
-/data/partition-0-batch-0.parquet
-/data/partition-0-batch-1.parquet
-/data/partition-1-batch-0.parquet
-...
-```
-
-Each file: `station_id`, `date`, `degrees`
-
-## Quick Start
-```bash
-# Build images
-docker build . -f Dockerfile.hdfs -t p7-hdfs
-docker build . -f Dockerfile.kafka -t p7-kafka
-docker build . -f Dockerfile.namenode -t p7-nn
-docker build . -f Dockerfile.datanode -t p7-dn
-docker build . -f Dockerfile.mysql -t p7-mysql
-
-# Start cluster
-export PROJECT=p7 && docker compose up -d
-
-# Generate Protobuf stubs
-python3 -m grpc_tools.protoc -I=src/ --python_out=src/ src/report.proto
-
-# Run the pipeline
-docker exec -d -w /src p7-kafka python3 weather_generator.py
-docker exec -d -w /src p7-kafka python3 producer.py
-docker exec -it -w /src p7-kafka python3 consumer.py 0  # repeat for partitions 1-3
-```
-
-**Requirements:** Docker, Docker Compose, Python 3
+- Joins 2,500+ schools across 72 counties using spatial containment
+- Computes nearest-neighbor distances with `ST_DISTANCE` + `MIN_BY`
+- Supports county-level breakdowns by school type (public/private, grade level)
+- Dataform handles dependency resolution and execution order automatically
 
 ## Project Structure
 ```
-├── docker-compose.yml
-├── Dockerfile.*             # Per-service images (kafka, mysql, hdfs, namenode, datanode)
-└── src/
-    ├── weather_generator.py # Simulates station data → MySQL
-    ├── producer.py          # MySQL → Kafka (Protobuf)
-    ├── consumer.py          # Kafka → HDFS (partitioned, checkpointed)
-    ├── debug.py             # Stream monitor
-    └── report.proto         # Message schema
+├── src/
+│   ├── p8.ipynb                  # Pipeline management + analysis
+│   └── definitions/
+│       ├── wi_counties.sqlx      # County boundaries
+│       ├── schools.sqlx          # Raw data load
+│       └── wi_county_schools.sqlx # Geospatial join
+├── wi-schools-raw.parquet
+└── dataset/                      # Source CSVs
 ```
+
+## Setup
+
+**Infrastructure needed:**
+- GCP VM (e2-medium, Ubuntu 24.04)
+- GCS bucket (US multi-region)
+- BigQuery dataset (US region)
+- Dataform repository + dev workspace
+- Service account with BigQuery + GCS + Dataform permissions
+```bash
+pip install jupyterlab google-cloud-bigquery google-cloud-bigquery-storage \
+    google-cloud-dataform google-cloud-storage pyarrow pandas bigquery-magics db-dtypes pandas-gbq
+```
+
+Auth via application default credentials (`gcloud auth application-default login`).
